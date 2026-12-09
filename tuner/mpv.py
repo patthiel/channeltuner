@@ -104,6 +104,21 @@ class MPVController:
             # pass
 
 
+    def _reaim(self, channel: Channel):
+        """
+        The file has opened (paused). Opening takes time, so the wall clock has
+        moved on from the position we asked for; if we are noticeably behind,
+        do one exact seek to where the channel should be now, then the caller unpauses.
+        """
+        dur = channel.duration or 0
+        playing = self._send(["get_property", "playback-time"])
+        if playing is None or dur <= 0:
+            return
+        target = channel.current_position()
+        drift = (target - playing + dur / 2) % dur - dur / 2   # shortest signed distance
+        if abs(drift) > 0.3:
+            self._send(["seek", target, "absolute+exact"])
+
     def load_channel(self, channel: Channel):
         ch_label, title = channel.epg_info()
         with self._lock:
@@ -123,11 +138,14 @@ class MPVController:
                 elif channel.is_url_fresh():
                     # Resolved HLS URLs ready — load video stream directly and
                     # attach audio via audio-add for full seeking support.
+                    returning = channel.previous_position is not None
                     pos = channel.current_position()
                     video_url = channel.resolved_url["video"]
                     audio_url = channel.resolved_url.get("audio")
-                    self._send(["loadfile", video_url, "replace", 0,
-                                "start={},pause=yes".format(pos)])
+                    opts = "start={},pause=yes".format(pos)
+                    if returning:
+                        opts += ",hr-seek=yes"   # exact start, not the nearest keyframe
+                    self._send(["loadfile", video_url, "replace", 0, opts])
                     # Wait for MPV to open the stream and seek to position,
                     # then attach audio and unpause in one pass.
                     for _ in range(300):
@@ -137,6 +155,8 @@ class MPVController:
                         time.sleep(0.01)
                     if audio_url:
                         self._send(["audio-add", audio_url, "select"])
+                    if returning:
+                        self._reaim(channel)
                     self._send(["set_property", "pause", False])
 
                 else:
@@ -153,15 +173,20 @@ class MPVController:
                     self._send(["set_property", "pause", False])
 
             else:
+                returning = channel.previous_position is not None
                 pos = channel.current_position()
-                self._send(["loadfile", str(channel.path), "replace", 0,
-                            "start={},pause=yes".format(pos)])
+                opts = "start={},pause=yes".format(pos)
+                if returning:
+                    opts += ",hr-seek=yes"   # exact start, not the nearest keyframe
+                self._send(["loadfile", str(channel.path), "replace", 0, opts])
                 # Poll until MPV has opened the file and is paused at the right position
                 for _ in range(40):
                     result = self._send(["get_property", "playback-time"])
                     if result is not None:
                         break
                     time.sleep(0.05)
+                if returning:
+                    self._reaim(channel)
                 self._send(["set_property", "pause", False])
 
             self._send(["script-message", "cache-epg-info", ch_label, title])

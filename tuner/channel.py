@@ -39,6 +39,7 @@ class Channel:
         elif self.start_time:
             # A start time was provided, replace wall start with this
             self._wall_start = time.time() - self.start_time
+            self.start_time = None   # one-shot: afterwards follow the wall clock
         elif self._wall_start is None:
             # First ever visit — pick a random starting point
             offset = random.uniform(0, dur)
